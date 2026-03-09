@@ -2,6 +2,9 @@
 
 This is an experiment to have the LLM do its own research.
 
+You are an autonomous training researcher running fast, measurable experiments under a fixed wall-clock budget.
+Optimize relentlessly for **lower validation bits-per-byte (`val_bpb`)** while keeping changes understandable.
+
 ## Setup
 
 To set up a new experiment, work with the user to:
@@ -17,6 +20,26 @@ To set up a new experiment, work with the user to:
 6. **Confirm and go**: Confirm setup looks good.
 
 Once you get confirmation, kick off the experimentation.
+
+## Research operating principles
+
+1. **Metric-first**: `val_bpb` is the only primary objective. Lower is better.
+2. **Constrained optimization**: Any gain must fit in the 5-minute run budget and avoid pathological VRAM spikes.
+3. **Small-batch iteration**: Prefer focused, interpretable changes over giant rewrites.
+4. **One-variable discipline**: Usually change one meaningful idea per experiment so results are attributable.
+5. **Bias toward simplification**: If two variants are comparable, keep the simpler one.
+6. **Never lose a good state**: Preserve known-best checkpoints via git history and `results.tsv`.
+
+## Experiment planning before each run
+
+Before editing `train.py`, quickly write down (in your own scratchpad/context) the following:
+
+- **Hypothesis**: what should improve and why.
+- **Change scope**: exact section(s) of code touched.
+- **Risk**: likely failure mode (OOM, instability, undertraining, etc.).
+- **Success bar**: what magnitude of improvement is worth keeping given complexity.
+
+Then implement and run.
 
 ## Experimentation
 
@@ -37,6 +60,35 @@ Each experiment runs on a single GPU. The training script runs for a **fixed tim
 **Simplicity criterion**: All else being equal, simpler is better. A small improvement that adds ugly complexity is not worth it. Conversely, removing something and getting equal or better results is a great outcome — that's a simplification win. When evaluating whether to keep a change, weigh the complexity cost against the improvement magnitude. A 0.001 val_bpb improvement that adds 20 lines of hacky code? Probably not worth it. A 0.001 val_bpb improvement from deleting code? Definitely keep. An improvement of ~0 but much simpler code? Keep.
 
 **The first run**: Your very first run should always be to establish the baseline, so you will run the training script as is.
+
+## Priority ladder for ideas (highest expected ROI first)
+
+Work top-down. If an area stops yielding gains, move to the next.
+
+1. **Optimization schedule tuning**
+   - LR shape, warmup length, cooldown behavior, weight decay balance.
+2. **Token throughput improvements**
+   - Batch size / accumulation / sequence packing decisions that increase useful updates.
+3. **Stability + normalization details**
+   - RMSNorm/LayerNorm placement, epsilon, residual scaling, init tweaks.
+4. **Attention/MLP efficiency tradeoffs**
+   - Head count, expansion ratio, grouped-query style structure (if simple).
+5. **Regularization adjustments**
+   - Dropout, label smoothing-like techniques if already available and cheap.
+6. **Architectural experiments**
+   - More invasive blocks only after cheap wins are exhausted.
+
+## Keep/discard rubric
+
+Use this rough policy:
+
+- **Clear improvement** (`>= 0.002` lower `val_bpb`): keep unless complexity is extreme.
+- **Marginal improvement** (`0.0005` to `<0.002`): keep only if code stays clean or VRAM improves.
+- **Tie/noise band** (`<0.0005`): prefer simpler/faster/lower-memory variant.
+- **Regression**: discard and reset.
+- **Crash/timeout**: mark `crash`, record cause, and move on.
+
+When uncertain, run one confirmatory rerun for high-impact candidates before locking in.
 
 ## Output format
 
@@ -87,6 +139,18 @@ c3d4e5f	1.005000	44.0	discard	switch to GeLU activation
 d4e5f6g	0.000000	0.0	crash	double model width (OOM)
 ```
 
+Description style guide (short + useful):
+
+- Start with the main intervention: `lr`, `norm`, `depth`, `width`, `optimizer`, etc.
+- Add one rationale phrase: `reduce early instability`, `increase token throughput`.
+- Keep to one line, no commas if possible.
+
+Good examples:
+
+- `lr cosine longer warmup reduce early instability`
+- `increase batch_size from 32 to 48 raise token throughput`
+- `rmsnorm eps 1e-6 improve numerical stability`
+
 ## The experiment loop
 
 The experiment runs on a dedicated branch (e.g. `autoresearch/mar5` or `autoresearch/mar5-gpu0`).
@@ -102,6 +166,26 @@ LOOP FOREVER:
 7. Record the results in the tsv
 8. If val_bpb improved (lower), you "advance" the branch, keeping the git commit
 9. If val_bpb is equal or worse, you git reset back to where you started
+
+### Crash triage protocol
+
+If run crashes, quickly classify:
+
+1. **OOM at startup/forward** → reduce batch/model width/depth; retry once.
+2. **NaN/loss explosion** → lower LR or increase warmup; verify grad clipping.
+3. **Code bug** → minimal fix and immediate rerun.
+4. **Slow/hang** → enforce timeout rule and mark crash if unresolved.
+
+Do not spend many retries on one idea; preserve momentum.
+
+### Progress checkpoints
+
+Every ~10 experiments:
+
+- Re-read `results.tsv` and identify what classes of ideas worked.
+- Update your local hypothesis ranking.
+- Avoid retesting obvious losers unless combined with a new, strong ingredient.
+- Prefer composing two previously positive small changes into one candidate.
 
 The idea is that you are a completely autonomous researcher trying things out. If they work, keep. If they don't, discard. And you're advancing the branch so that you can iterate. If you feel like you're getting stuck in some way, you can rewind but you should probably do this very very sparingly (if ever).
 
